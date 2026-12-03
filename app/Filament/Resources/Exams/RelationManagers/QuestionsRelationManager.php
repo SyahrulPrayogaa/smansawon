@@ -22,9 +22,13 @@ use Filament\Forms\Components\Hidden;
 use Filament\Forms\Components\RichEditor;
 use Filament\Forms\Components\Textarea;
 
+use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Schema;
 use Filament\Tables\Columns\IconColumn;
 use Filament\Tables\Columns\TextColumn;
+
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
 
 
 class QuestionsRelationManager extends RelationManager
@@ -38,6 +42,11 @@ class QuestionsRelationManager extends RelationManager
     protected static ?string $modelLabel = 'Soal';
 
     protected static ?string $pluralModelLabel = 'Daftar Soal';
+
+    /**
+     * Label opsi yang tersedia (urutan A, B, C, ...).
+     */
+    private const OPTION_LABELS = ['A', 'B', 'C', 'D', 'E'];
 
     public function form(Schema $schema): Schema
     {
@@ -80,9 +89,10 @@ class QuestionsRelationManager extends RelationManager
                 Select::make('question_type')
                     ->label('Jenis Soal')
                     ->options([
-                        'multiple_choice' => 'Pilihan Ganda',
-                        'multiple_select' => 'Pilihan Ganda Kompleks',
-                        'true_false' => 'Benar / Salah',
+                        'multiple_choice'      => 'Pilihan Ganda',
+                        'multiple_select'      => 'Pilihan Ganda Kompleks',
+                        'true_false'           => 'Benar / Salah',
+                        'statement_true_false' => 'Pernyataan Benar / Salah',
                     ])
                     ->default('multiple_choice')
                     ->required()
@@ -109,16 +119,34 @@ class QuestionsRelationManager extends RelationManager
                 Repeater::make('options')
                     ->label('Pilihan Jawaban')
                     ->relationship()
+                    // Opsi kosong dikirim sebagai NULL oleh Filament, sedangkan kolom option_text NOT NULL.
+                    ->mutateRelationshipDataBeforeCreateUsing(function (array $data, $record = null): array {
+                        $data['option_text'] = $data['option_text'] ?? '';
+
+                        // Opsi yang baru ditambahkan belum punya label -> beri label kosong berikutnya.
+                        if (blank($data['option_label'] ?? null)) {
+                            $data['option_label'] = self::nextOptionLabel($record);
+                        }
+
+                        return $data;
+                    })
+                    ->mutateRelationshipDataBeforeSaveUsing(function (array $data): array {
+                        $data['option_text'] = $data['option_text'] ?? '';
+
+                        return $data;
+                    })
                     ->schema([
                         TextInput::make('option_label')
                             ->label('Label')
-                            ->required()
+                            ->placeholder('Otomatis')
                             ->disabled()
                             ->dehydrated(true)
                             ->maxLength(5),
 
                         Textarea::make('option_text')
-                            ->label('Isi Pilihan')
+                            ->label(fn(Get $get): string => $get('../../question_type') === 'statement_true_false'
+                                ? 'Pernyataan'
+                                : 'Isi Pilihan')
                             ->rows(2)
                             ->columnSpanFull(),
 
@@ -137,12 +165,23 @@ class QuestionsRelationManager extends RelationManager
                             ->columnSpanFull(),
 
                         Toggle::make('is_correct')
-                            ->label('Jawaban Benar'),
+                            ->label(fn(Get $get): string => $get('../../question_type') === 'statement_true_false'
+                                ? 'Pernyataan ini Benar'
+                                : 'Jawaban Benar')
+                            ->helperText(fn(Get $get): ?string => $get('../../question_type') === 'statement_true_false'
+                                ? 'Aktif = pernyataan BENAR, nonaktif = pernyataan SALAH.'
+                                : null),
                     ])
                     ->columns(2)
                     ->default(self::defaultOptions('multiple_choice'))
-                    ->addable(false)
-                    ->deletable(false)
+                    ->minItems(2)
+                    ->maxItems(count(self::OPTION_LABELS))
+                    // Jenis Benar/Salah biasa tetap 2 opsi tetap. Jenis lain boleh tambah/hapus.
+                    ->addable(fn(Get $get): bool => $get('question_type') !== 'true_false')
+                    ->deletable(fn(Get $get): bool => $get('question_type') !== 'true_false')
+                    ->addActionLabel(fn(Get $get): string => $get('question_type') === 'statement_true_false'
+                        ? 'Tambah Pernyataan'
+                        : 'Tambah Pilihan')
                     ->reorderable(false)
                     ->columnSpanFull(),
             ]);
@@ -167,14 +206,35 @@ class QuestionsRelationManager extends RelationManager
                     ->wrap()
                     ->searchable(),
 
+                TextColumn::make('question_type')
+                    ->label('Jenis')
+                    ->badge()
+                    ->formatStateUsing(fn(?string $state): string => match ($state) {
+                        'multiple_choice'      => 'Pilihan Ganda',
+                        'multiple_select'      => 'PG Kompleks',
+                        'true_false'           => 'Benar / Salah',
+                        'statement_true_false' => 'Pernyataan B/S',
+                        default                => $state ?? '-',
+                    })
+                    ->toggleable(),
+
                 IconColumn::make('image_path')
                     ->label('Gambar')
                     ->boolean()
                     ->getStateUsing(fn($record) => filled($record->image_path)),
 
+                // Hanya hitung opsi yang terisi (teks atau gambar), opsi kosong diabaikan.
                 TextColumn::make('options_count')
                     ->label('Opsi')
-                    ->counts('options'),
+                    ->counts([
+                        'options' => fn(Builder $query) => $query->where(function (Builder $q) {
+                            $q->where(function (Builder $q) {
+                                $q->whereNotNull('option_text')->where('option_text', '!=', '');
+                            })->orWhere(function (Builder $q) {
+                                $q->whereNotNull('image_path')->where('image_path', '!=', '');
+                            });
+                        }),
+                    ]),
 
                 TextColumn::make('score')
                     ->label('Skor')
@@ -187,7 +247,8 @@ class QuestionsRelationManager extends RelationManager
             ])
             ->headerActions([
                 CreateAction::make()
-                    ->label('Tambah Soal'),
+                    ->label('Tambah Soal')
+                    ->after(fn(Model $record) => self::normalizeOptions($record)),
                 ImportAction::make('importQuestions')
                     ->label('Import Soal')
                     ->importer(QuestionImporter::class)
@@ -199,7 +260,8 @@ class QuestionsRelationManager extends RelationManager
             ])
             ->recordActions([
                 EditAction::make()
-                    ->label('Edit'),
+                    ->label('Edit')
+                    ->after(fn(Model $record) => self::normalizeOptions($record)),
                 DeleteAction::make()
                     ->label('Hapus'),
             ])
@@ -209,6 +271,55 @@ class QuestionsRelationManager extends RelationManager
                         ->label('Hapus Terpilih'),
                 ]),
             ]);
+    }
+
+    /**
+     * Rapikan opsi setelah soal disimpan:
+     * 1. Hapus opsi yang kosong (tanpa teks dan tanpa gambar).
+     * 2. Susun ulang label menjadi A, B, C, ... berurutan sesuai urutan opsi.
+     *
+     * Dengan begitu setelah opsi dihapus/ditambah, labelnya tidak bolong (misal A, C, D).
+     */
+    private static function normalizeOptions(Model $question): void
+    {
+        $question->options()
+            ->where(function ($q) {
+                $q->where(function ($q) {
+                    $q->whereNull('option_text')->orWhere('option_text', '');
+                })->where(function ($q) {
+                    $q->whereNull('image_path')->orWhere('image_path', '');
+                });
+            })
+            ->delete();
+
+        $question->options()
+            ->orderBy('id')
+            ->get()
+            ->each(function ($option, int $index) {
+                $label = self::OPTION_LABELS[$index] ?? null;
+
+                if ($label !== null && $option->option_label !== $label) {
+                    $option->update(['option_label' => $label]);
+                }
+            });
+    }
+
+    /**
+     * Label pertama (A, B, C, ...) yang belum dipakai oleh soal ini.
+     */
+    private static function nextOptionLabel(mixed $question): string
+    {
+        $used = $question instanceof Model
+            ? $question->options()->pluck('option_label')->all()
+            : [];
+
+        foreach (self::OPTION_LABELS as $label) {
+            if (! in_array($label, $used, true)) {
+                return $label;
+            }
+        }
+
+        return self::OPTION_LABELS[count(self::OPTION_LABELS) - 1];
     }
 
     private static function defaultOptions(string $questionType = 'multiple_choice'): array
@@ -228,32 +339,14 @@ class QuestionsRelationManager extends RelationManager
             ];
         }
 
-        return [
-            [
-                'option_label' => 'A',
-                'option_text' => '',
-                'is_correct' => false,
-            ],
-            [
-                'option_label' => 'B',
-                'option_text' => '',
-                'is_correct' => false,
-            ],
-            [
-                'option_label' => 'C',
-                'option_text' => '',
-                'is_correct' => false,
-            ],
-            [
-                'option_label' => 'D',
-                'option_text' => '',
-                'is_correct' => false,
-            ],
-            [
-                'option_label' => 'E',
-                'option_text' => '',
-                'is_correct' => false,
-            ],
-        ];
+        // Pilihan ganda, pilihan ganda kompleks, dan pernyataan benar/salah
+        // sama-sama dimulai dengan opsi A-E. Opsi yang tidak dipakai bisa dihapus.
+        return collect(self::OPTION_LABELS)
+            ->map(fn($label) => [
+                'option_label' => $label,
+                'option_text'  => '',
+                'is_correct'   => false,
+            ])
+            ->all();
     }
 }

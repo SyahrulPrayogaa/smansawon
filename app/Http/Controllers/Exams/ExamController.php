@@ -306,70 +306,78 @@ class ExamController extends Controller
         $validated = $request->validate([
             'question_option_ids' => ['nullable', 'array'],
             'question_option_ids.*' => ['integer', 'exists:question_options,id'],
+            'statement_answers' => ['nullable', 'array'],
+            'statement_answers.*' => ['in:0,1'],
             'action' => ['required', 'string', 'in:previous,next,save,finish'],
         ]);
 
-        $selectedOptionIds = $validated['question_option_ids'] ?? [];
-
-        $selectedOptionIds = collect($selectedOptionIds)
-            ->map(fn($id) => (int) $id)
-            ->unique()
-            ->values()
-            ->toArray();
-
-        if (! empty($selectedOptionIds)) {
-            $validSelectedOptionIds = QuestionOption::query()
-                ->where('question_id', $question->id)
-                ->whereIn('id', $selectedOptionIds)
-                ->pluck('id')
-                ->map(fn($id) => (int) $id)
-                ->sort()
-                ->values()
-                ->toArray();
-
-            if (count($validSelectedOptionIds) !== count($selectedOptionIds)) {
-                return back()
-                    ->withErrors([
-                        'question_option_ids' => 'Pilihan jawaban tidak valid.',
-                    ]);
-            }
-
-            $correctOptionIds = QuestionOption::query()
-                ->where('question_id', $question->id)
-                ->where('is_correct', true)
-                ->pluck('id')
-                ->map(fn($id) => (int) $id)
-                ->sort()
-                ->values()
-                ->toArray();
-
-            $isCorrect = $validSelectedOptionIds === $correctOptionIds;
-            $score = $isCorrect ? 1 : 0;
-
-            $answer = ExamAnswer::updateOrCreate(
-                [
-                    'exam_attempt_id' => $attempt->id,
-                    'question_id' => $question->id,
-                ],
-                [
-                    'question_option_id' => $validSelectedOptionIds[0] ?? null,
-                    'answer_text' => null,
-                    'is_correct' => $isCorrect,
-                    'score' => $score,
-                    'answered_at' => now(),
-                ]
+        if ($question->question_type === 'statement_true_false') {
+            // ====== Jenis soal: Pernyataan Benar / Salah ======
+            $errorResponse = $this->saveStatementAnswer(
+                $attempt,
+                $question,
+                $validated['statement_answers'] ?? []
             );
 
-            $answer->options()->sync($validSelectedOptionIds);
+            if ($errorResponse) {
+                return $errorResponse;
+            }
         } else {
-            $existingAnswer = ExamAnswer::query()
-                ->where('exam_attempt_id', $attempt->id)
-                ->where('question_id', $question->id)
-                ->first();
+            // ====== Jenis soal lain: multiple_choice, multiple_select, true_false ======
+            $selectedOptionIds = $validated['question_option_ids'] ?? [];
 
-            if ($existingAnswer) {
-                $existingAnswer->options()->sync([]);
-                $existingAnswer->delete();
+            $selectedOptionIds = collect($selectedOptionIds)
+                ->map(fn($id) => (int) $id)
+                ->unique()
+                ->values()
+                ->toArray();
+
+            if (! empty($selectedOptionIds)) {
+                $validSelectedOptionIds = QuestionOption::query()
+                    ->where('question_id', $question->id)
+                    ->whereIn('id', $selectedOptionIds)
+                    ->pluck('id')
+                    ->map(fn($id) => (int) $id)
+                    ->sort()
+                    ->values()
+                    ->toArray();
+
+                if (count($validSelectedOptionIds) !== count($selectedOptionIds)) {
+                    return back()
+                        ->withErrors([
+                            'question_option_ids' => 'Pilihan jawaban tidak valid.',
+                        ]);
+                }
+
+                $correctOptionIds = QuestionOption::query()
+                    ->where('question_id', $question->id)
+                    ->where('is_correct', true)
+                    ->pluck('id')
+                    ->map(fn($id) => (int) $id)
+                    ->sort()
+                    ->values()
+                    ->toArray();
+
+                $isCorrect = $validSelectedOptionIds === $correctOptionIds;
+                $score = $isCorrect ? 1 : 0;
+
+                $answer = ExamAnswer::updateOrCreate(
+                    [
+                        'exam_attempt_id' => $attempt->id,
+                        'question_id' => $question->id,
+                    ],
+                    [
+                        'question_option_id' => $validSelectedOptionIds[0] ?? null,
+                        'answer_text' => null,
+                        'is_correct' => $isCorrect,
+                        'score' => $score,
+                        'answered_at' => now(),
+                    ]
+                );
+
+                $answer->options()->sync($validSelectedOptionIds);
+            } else {
+                $this->deleteAnswer($attempt, $question);
             }
         }
 
@@ -450,6 +458,101 @@ class ExamController extends Controller
             ->with(['exam', 'student.classRoom', 'token'])
             ->find($attemptId);
     }
+
+    private function deleteAnswer(ExamAttempt $attempt, Question $question): void
+    {
+        $existingAnswer = ExamAnswer::query()
+            ->where('exam_attempt_id', $attempt->id)
+            ->where('question_id', $question->id)
+            ->first();
+
+        if ($existingAnswer) {
+            $existingAnswer->options()->sync([]);
+            $existingAnswer->delete();
+        }
+    }
+
+    /**
+     * Simpan jawaban soal "Pernyataan Benar / Salah".
+     * Return RedirectResponse jika ada error, null jika sukses.
+     *
+     * $statementAnswers format: [option_id => '1' (Benar) | '0' (Salah)]
+     */
+    private function saveStatementAnswer(ExamAttempt $attempt, Question $question, array $statementAnswers): ?RedirectResponse
+    {
+        // Hanya pernyataan yang terisi (sama dengan yang ditampilkan di view)
+        $options = QuestionOption::query()
+            ->where('question_id', $question->id)
+            ->get()
+            ->filter(fn($o) => filled(trim(strip_tags($o->option_text ?? ''))) || filled($o->image_path))
+            ->values();
+
+        $validIds = $options->pluck('id')->map(fn($id) => (int) $id)->all();
+
+        $answeredIds = collect(array_keys($statementAnswers))
+            ->map(fn($id) => (int) $id)
+            ->unique()
+            ->values();
+
+        // Tidak ada yang dijawab -> hapus jawaban
+        if ($answeredIds->isEmpty()) {
+            $this->deleteAnswer($attempt, $question);
+
+            return null;
+        }
+
+        if ($answeredIds->diff($validIds)->isNotEmpty()) {
+            return back()
+                ->withInput()
+                ->withErrors(['statement_answers' => 'Pernyataan tidak valid.']);
+        }
+
+        // Sebagian saja yang dijawab -> tolak
+        if ($answeredIds->count() < count($validIds)) {
+            return back()
+                ->withInput()
+                ->withErrors([
+                    'statement_answers' => 'Semua pernyataan harus dijawab Benar atau Salah.',
+                ]);
+        }
+
+        // Pernyataan yang dijawab "Benar" oleh siswa
+        $studentTrueIds = $answeredIds
+            ->filter(fn($id) => (string) $statementAnswers[$id] === '1')
+            ->sort()
+            ->values()
+            ->all();
+
+        // Kunci jawaban: pernyataan yang is_correct = true
+        $correctIds = $options
+            ->where('is_correct', true)
+            ->pluck('id')
+            ->map(fn($id) => (int) $id)
+            ->sort()
+            ->values()
+            ->all();
+
+        $isCorrect = $studentTrueIds === $correctIds;
+
+        $answer = ExamAnswer::updateOrCreate(
+            [
+                'exam_attempt_id' => $attempt->id,
+                'question_id' => $question->id,
+            ],
+            [
+                'question_option_id' => null,
+                'answer_text' => null,
+                'is_correct' => $isCorrect,
+                'score' => $isCorrect ? 1 : 0,
+                'answered_at' => now(),
+            ]
+        );
+
+        $answer->options()->sync($studentTrueIds);
+
+        return null;
+    }
+
 
     private function remainingSeconds(ExamAttempt $attempt): int
     {

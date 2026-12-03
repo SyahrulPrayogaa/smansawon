@@ -22,7 +22,7 @@ class QuestionImporter extends Importer
                 ->requiredMapping()
                 ->rules(['required', 'string', 'max:50'])
                 ->castStateUsing(fn(?string $state): string => strtolower(trim($state ?: 'multiple_choice')))
-                ->example('multiple_choice | multiple_select | true_false -> Pilih Salah Satu'),
+                ->example('multiple_choice | multiple_select | true_false | statement_true_false -> Pilih Salah Satu'),
 
             ImportColumn::make('order_number')
                 ->label('Nomor Soal')
@@ -41,7 +41,7 @@ class QuestionImporter extends Importer
                 ->label('Skor')
                 ->numeric()
                 ->rules(['nullable', 'numeric', 'min:0'])
-                ->example('10'),
+                ->example('1'),
 
             ImportColumn::make('option_a')
                 ->label('Pilihan A')
@@ -93,7 +93,7 @@ class QuestionImporter extends Importer
                 ->fillRecordUsing(function (Question $record, mixed $state): void {
                     // Kolom ini dipakai untuk menentukan is_correct pada question_options.
                 })
-                ->example('C'),
+                ->example('C (pilihan ganda) | A|C (kompleks) | BENAR (Benar / Salah) | B|S|B|S|B (pernyataan benar/salah)'),
 
             ImportColumn::make('image_path')
                 ->label('Path Gambar Soal')
@@ -169,6 +169,7 @@ class QuestionImporter extends Importer
             'multiple_choice', 'pilihan_ganda', 'pg' => 'multiple_choice',
             'multiple_select', 'pilihan_ganda_kompleks', 'pg_kompleks', 'kompleks' => 'multiple_select',
             'true_false', 'benar_salah', 'bs' => 'true_false',
+            'statement_true_false', 'pernyataan_benar_salah', 'pernyataan', 'pernyataan_bs', 'statement' => 'statement_true_false',
             default => $type,
         };
     }
@@ -187,6 +188,8 @@ class QuestionImporter extends Importer
             ];
         }
 
+        // multiple_choice, multiple_select, dan statement_true_false
+        // sama-sama memakai opsi A-E yang terisi.
         $fields = [
             'A' => 'option_a',
             'B' => 'option_b',
@@ -208,9 +211,22 @@ class QuestionImporter extends Importer
         return $options;
     }
 
+    /**
+     * Label opsi yang is_correct = true.
+     *
+     * - multiple_choice / multiple_select : label jawaban benar, contoh "C" atau "A|C".
+     * - true_false                        : "A"/"BENAR" atau "B"/"SALAH".
+     * - statement_true_false              : label pernyataan yang BENAR (hasil
+     *                                       pembacaan urutan B/S pada kolom Jawaban Benar).
+     */
     private function getCorrectLabels(): array
     {
         $type = $this->getQuestionType();
+
+        if ($type === 'statement_true_false') {
+            return $this->getStatementTrueLabels();
+        }
+
         $raw = strtoupper(trim((string) ($this->data['correct_answer'] ?? '')));
 
         if ($type === 'true_false') {
@@ -231,24 +247,71 @@ class QuestionImporter extends Importer
             ->toArray();
     }
 
+    /**
+     * Baca kolom Jawaban Benar untuk soal pernyataan benar/salah.
+     *
+     * Format: urutan B (Benar) / S (Salah) sesuai urutan pernyataan yang terisi,
+     * dipisah "|", contoh "B|S|B|S|B" -> A benar, B salah, C benar, D salah, E benar.
+     * Token yang diterima: B/BENAR/TRUE/T/YA/Y/1 dan S/SALAH/FALSE/F/TIDAK/N/0.
+     *
+     * Return: array berisi true / false / null (null = token tidak dikenali).
+     */
+    private function parseStatementTokens(): array
+    {
+        $raw = strtoupper(trim((string) ($this->data['correct_answer'] ?? '')));
+
+        $tokens = preg_split('/[\|,;\/\s]+/', $raw, -1, PREG_SPLIT_NO_EMPTY);
+
+        return array_map(fn($token) => match ($token) {
+            'B', 'BENAR', 'TRUE', 'T', 'YA', 'Y', '1' => true,
+            'S', 'SALAH', 'FALSE', 'F', 'TIDAK', 'N', '0' => false,
+            default => null,
+        }, $tokens ?: []);
+    }
+
+    private function getStatementTrueLabels(): array
+    {
+        $labels = array_keys($this->getOptionTexts());
+        $values = $this->parseStatementTokens();
+
+        $trueLabels = [];
+
+        foreach ($labels as $index => $label) {
+            if (($values[$index] ?? null) === true) {
+                $trueLabels[] = $label;
+            }
+        }
+
+        return $trueLabels;
+    }
+
     private function validateQuestionData(): void
     {
         $type = $this->getQuestionType();
 
-        if (! in_array($type, ['multiple_choice', 'multiple_select', 'true_false'], true)) {
+        if (! in_array($type, ['multiple_choice', 'multiple_select', 'true_false', 'statement_true_false'], true)) {
             throw ValidationException::withMessages([
-                'question_type' => 'Jenis soal tidak valid. Gunakan multiple_choice, multiple_select, atau true_false.',
+                'question_type' => 'Jenis soal tidak valid. Gunakan multiple_choice, multiple_select, true_false, atau statement_true_false.',
             ]);
         }
 
         $optionTexts = $this->getOptionTexts();
-        $correctLabels = $this->getCorrectLabels();
 
         if (count($optionTexts) < 2) {
             throw ValidationException::withMessages([
                 'option_a' => 'Minimal harus ada 2 pilihan jawaban.',
             ]);
         }
+
+        // Validasi khusus soal pernyataan benar/salah.
+        // Semua pernyataan boleh salah, jadi tidak ada syarat "minimal 1 jawaban benar".
+        if ($type === 'statement_true_false') {
+            $this->validateStatementData($optionTexts);
+
+            return;
+        }
+
+        $correctLabels = $this->getCorrectLabels();
 
         if (empty($correctLabels)) {
             throw ValidationException::withMessages([
@@ -274,6 +337,29 @@ class QuestionImporter extends Importer
         if ($type === 'multiple_select' && count($correctLabels) < 1) {
             throw ValidationException::withMessages([
                 'correct_answer' => 'Soal pilihan ganda kompleks harus memiliki minimal 1 jawaban benar.',
+            ]);
+        }
+    }
+
+    private function validateStatementData(array $optionTexts): void
+    {
+        $values = $this->parseStatementTokens();
+
+        if (empty($values)) {
+            throw ValidationException::withMessages([
+                'correct_answer' => 'Jawaban benar wajib diisi. Untuk soal pernyataan, isi urutan B (Benar) / S (Salah), contoh: B|S|B|S|B.',
+            ]);
+        }
+
+        if (in_array(null, $values, true)) {
+            throw ValidationException::withMessages([
+                'correct_answer' => 'Format jawaban soal pernyataan tidak valid. Gunakan B (Benar) atau S (Salah) dipisah tanda |, contoh: B|S|B|S|B.',
+            ]);
+        }
+
+        if (count($values) !== count($optionTexts)) {
+            throw ValidationException::withMessages([
+                'correct_answer' => 'Jumlah jawaban (' . count($values) . ') harus sama dengan jumlah pernyataan yang terisi (' . count($optionTexts) . ').',
             ]);
         }
     }

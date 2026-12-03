@@ -181,6 +181,7 @@
 
             <x-slot name="description">
                 Tabel ini menampilkan jawaban siswa, jawaban benar, status benar/salah, dan skor setiap soal.
+                Untuk soal pernyataan benar/salah, tampil jawaban (Benar/Salah) untuk setiap pernyataan.
             </x-slot>
 
             <div style="overflow-x: auto;">
@@ -209,11 +210,13 @@
                         @foreach ($questions as $index => $question)
                             @php
                                 $answer = $answers->get($question->id);
+                                $isStatementQuestion = $question->question_type === 'statement_true_false';
 
                                 $selectedOptions = $answer?->options ?? collect();
 
                                 // Fallback untuk data lama yang masih tersimpan di question_option_id
-                                if ($selectedOptions->isEmpty() && $answer?->selectedOption) {
+                                // (tidak berlaku untuk soal pernyataan benar/salah)
+                                if (!$isStatementQuestion && $selectedOptions->isEmpty() && $answer?->selectedOption) {
                                     $selectedOptions = collect([$answer->selectedOption]);
                                 }
 
@@ -221,6 +224,21 @@
                                     ->where('is_correct', true)
                                     ->sortBy('option_label')
                                     ->values();
+
+                                // Khusus soal pernyataan benar/salah:
+                                // semua pernyataan yang terisi, beserta kunci dan jawaban siswa.
+                                $statementOptions = $isStatementQuestion
+                                    ? $question->options
+                                        ->filter(
+                                            fn($o) => filled(trim(strip_tags($o->option_text ?? ''))) ||
+                                                filled($o->image_path),
+                                        )
+                                        ->sortBy('option_label')
+                                        ->values()
+                                    : collect();
+
+                                // Pernyataan yang dijawab BENAR oleh siswa (tersimpan di pivot)
+                                $studentTrueIds = $selectedOptions->pluck('id')->all();
                             @endphp
 
                             <tr style="border-bottom: 1px solid #f3f4f6;">
@@ -228,73 +246,161 @@
                                     {{ $index + 1 }}
                                 </td>
 
-                                <td style="padding: 12px; vertical-align: top;">
-                                    @forelse ($selectedOptions as $selectedOption)
-                                        <div style="margin-bottom: 10px;">
+                                @if ($isStatementQuestion)
+                                    {{-- ===================== JAWABAN SISWA (PERNYATAAN B/S) ===================== --}}
+                                    <td style="padding: 12px; vertical-align: top;">
+                                        @if (!$answer)
+                                            <span style="color: #9ca3af;">Tidak dijawab</span>
+                                        @else
+                                            @foreach ($statementOptions as $statement)
+                                                @php
+                                                    $statementText = trim(strip_tags($statement->option_text ?? ''));
+                                                    $studentSaysTrue = in_array($statement->id, $studentTrueIds);
+                                                    $statementMatches =
+                                                        $studentSaysTrue === (bool) $statement->is_correct;
+                                                @endphp
+
+                                                <div style="margin-bottom: 10px;">
+                                                    <div
+                                                        style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                                                        <strong style="white-space: nowrap;">
+                                                            {{ $statement->option_label }}.
+                                                        </strong>
+
+                                                        @if (filled($statementText))
+                                                            <span style="display: inline;">
+                                                                {!! e($statementText) !!}
+                                                            </span>
+                                                        @endif
+
+                                                        <x-filament::badge :color="$statementMatches ? 'success' : 'danger'">
+                                                            {{ $studentSaysTrue ? 'Benar' : 'Salah' }}
+                                                            {{ $statementMatches ? '✓' : '✗' }}
+                                                        </x-filament::badge>
+                                                    </div>
+
+                                                    @if ($statement->image_path)
+                                                        <div style="margin-top: 8px;">
+                                                            <img src="{{ asset('storage/' . $statement->image_path) }}"
+                                                                alt="Gambar pernyataan {{ $statement->option_label }}"
+                                                                style="max-width: 180px; max-height: 120px; object-fit: contain; border-radius: 8px; border: 1px solid #e5e7eb;">
+                                                        </div>
+                                                    @endif
+                                                </div>
+                                            @endforeach
+                                        @endif
+                                    </td>
+
+                                    {{-- ===================== JAWABAN BENAR (PERNYATAAN B/S) ===================== --}}
+                                    <td style="padding: 12px; vertical-align: top;">
+                                        @forelse ($statementOptions as $statement)
                                             @php
-                                                $selectedOptionText = trim(
-                                                    strip_tags($selectedOption->option_text ?? ''),
-                                                );
+                                                $statementText = trim(strip_tags($statement->option_text ?? ''));
                                             @endphp
 
-                                            <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
-                                                <strong style="white-space: nowrap;">
-                                                    {{ $selectedOption->option_label }}.
-                                                </strong>
+                                            <div style="margin-bottom: 10px;">
+                                                <div
+                                                    style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                                                    <strong style="white-space: nowrap;">
+                                                        {{ $statement->option_label }}.
+                                                    </strong>
 
-                                                @if (filled($selectedOptionText))
-                                                    <span style="display: inline;">
-                                                        {!! e($selectedOptionText) !!}
-                                                    </span>
+                                                    @if (filled($statementText))
+                                                        <span style="display: inline;">
+                                                            {!! e($statementText) !!}
+                                                        </span>
+                                                    @endif
+
+                                                    <x-filament::badge color="success">
+                                                        {{ $statement->is_correct ? 'Benar' : 'Salah' }}
+                                                    </x-filament::badge>
+                                                </div>
+
+                                                @if ($statement->image_path)
+                                                    <div style="margin-top: 8px;">
+                                                        <img src="{{ asset('storage/' . $statement->image_path) }}"
+                                                            alt="Gambar pernyataan {{ $statement->option_label }}"
+                                                            style="max-width: 180px; max-height: 120px; object-fit: contain; border-radius: 8px; border: 1px solid #e5e7eb;">
+                                                    </div>
                                                 @endif
                                             </div>
+                                        @empty
+                                            <span style="color: #9ca3af;">Belum ditentukan</span>
+                                        @endforelse
+                                    </td>
+                                @else
+                                    {{-- ===================== JAWABAN SISWA (SOAL BIASA) ===================== --}}
+                                    <td style="padding: 12px; vertical-align: top;">
+                                        @forelse ($selectedOptions as $selectedOption)
+                                            <div style="margin-bottom: 10px;">
+                                                @php
+                                                    $selectedOptionText = trim(
+                                                        strip_tags($selectedOption->option_text ?? ''),
+                                                    );
+                                                @endphp
 
-                                            @if ($selectedOption->image_path)
-                                                <div style="margin-top: 8px;">
-                                                    <img src="{{ asset('storage/' . $selectedOption->image_path) }}"
-                                                        alt="Gambar jawaban siswa {{ $selectedOption->option_label }}"
-                                                        style="max-width: 180px; max-height: 120px; object-fit: contain; border-radius: 8px; border: 1px solid #e5e7eb;">
+                                                <div
+                                                    style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                                                    <strong style="white-space: nowrap;">
+                                                        {{ $selectedOption->option_label }}.
+                                                    </strong>
+
+                                                    @if (filled($selectedOptionText))
+                                                        <span style="display: inline;">
+                                                            {!! e($selectedOptionText) !!}
+                                                        </span>
+                                                    @endif
                                                 </div>
-                                            @endif
-                                        </div>
-                                    @empty
-                                        <span style="color: #9ca3af;">Tidak dijawab</span>
-                                    @endforelse
-                                </td>
 
-                                <td style="padding: 12px; vertical-align: top;">
-                                    @forelse ($correctOptions as $correctOption)
-                                        <div style="margin-bottom: 10px;">
-                                            @php
-                                                $correctOptionText = trim(
-                                                    strip_tags($correctOption->option_text ?? ''),
-                                                );
-                                            @endphp
-
-                                            <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
-                                                <strong style="white-space: nowrap;">
-                                                    {{ $correctOption->option_label }}.
-                                                </strong>
-
-                                                @if (filled($correctOptionText))
-                                                    <span style="display: inline;">
-                                                        {!! e($correctOptionText) !!}
-                                                    </span>
+                                                @if ($selectedOption->image_path)
+                                                    <div style="margin-top: 8px;">
+                                                        <img src="{{ asset('storage/' . $selectedOption->image_path) }}"
+                                                            alt="Gambar jawaban siswa {{ $selectedOption->option_label }}"
+                                                            style="max-width: 180px; max-height: 120px; object-fit: contain; border-radius: 8px; border: 1px solid #e5e7eb;">
+                                                    </div>
                                                 @endif
                                             </div>
+                                        @empty
+                                            <span style="color: #9ca3af;">Tidak dijawab</span>
+                                        @endforelse
+                                    </td>
 
-                                            @if ($correctOption->image_path)
-                                                <div style="margin-top: 8px;">
-                                                    <img src="{{ asset('storage/' . $correctOption->image_path) }}"
-                                                        alt="Gambar jawaban benar {{ $correctOption->option_label }}"
-                                                        style="max-width: 180px; max-height: 120px; object-fit: contain; border-radius: 8px; border: 1px solid #e5e7eb;">
+                                    {{-- ===================== JAWABAN BENAR (SOAL BIASA) ===================== --}}
+                                    <td style="padding: 12px; vertical-align: top;">
+                                        @forelse ($correctOptions as $correctOption)
+                                            <div style="margin-bottom: 10px;">
+                                                @php
+                                                    $correctOptionText = trim(
+                                                        strip_tags($correctOption->option_text ?? ''),
+                                                    );
+                                                @endphp
+
+                                                <div
+                                                    style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                                                    <strong style="white-space: nowrap;">
+                                                        {{ $correctOption->option_label }}.
+                                                    </strong>
+
+                                                    @if (filled($correctOptionText))
+                                                        <span style="display: inline;">
+                                                            {!! e($correctOptionText) !!}
+                                                        </span>
+                                                    @endif
                                                 </div>
-                                            @endif
-                                        </div>
-                                    @empty
-                                        <span style="color: #9ca3af;">Belum ditentukan</span>
-                                    @endforelse
-                                </td>
+
+                                                @if ($correctOption->image_path)
+                                                    <div style="margin-top: 8px;">
+                                                        <img src="{{ asset('storage/' . $correctOption->image_path) }}"
+                                                            alt="Gambar jawaban benar {{ $correctOption->option_label }}"
+                                                            style="max-width: 180px; max-height: 120px; object-fit: contain; border-radius: 8px; border: 1px solid #e5e7eb;">
+                                                    </div>
+                                                @endif
+                                            </div>
+                                        @empty
+                                            <span style="color: #9ca3af;">Belum ditentukan</span>
+                                        @endforelse
+                                    </td>
+                                @endif
 
                                 <td style="padding: 12px; vertical-align: top; white-space: nowrap;">
                                     @if (!$answer)

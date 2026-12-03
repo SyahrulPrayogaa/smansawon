@@ -87,47 +87,132 @@
                 </div>
 
                 <div class="mt-5 space-y-3">
-                    @foreach ($question->options as $option)
-                        <label
-                            class="flex cursor-pointer gap-3 rounded-2xl border border-slate-200 bg-white p-4 transition hover:border-blue-300 hover:bg-blue-50">
-                            <input type="{{ $question->question_type === 'multiple_select' ? 'checkbox' : 'radio' }}"
-                                name="question_option_ids[]" value="{{ $option->id }}" @checked(in_array($option->id, $selectedOptionIds ?? []))
-                                class="mt-1 h-4 w-4 shrink-0 border-slate-300 text-blue-900 focus:ring-blue-900">
+                    @if ($question->question_type === 'statement_true_false')
+                        {{-- ================================================ --}}
+                        {{-- JENIS SOAL: PERNYATAAN BENAR / SALAH             --}}
+                        {{-- ================================================ --}}
+                        <p class="text-sm font-semibold text-slate-500">
+                            Tentukan apakah setiap pernyataan berikut Benar atau Salah.
+                        </p>
 
-                            <span
-                                class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-slate-100 text-xs font-extrabold text-blue-950">
-                                {{ $option->option_label }}
-                            </span>
-
+                        @foreach ($question->options as $option)
                             @php
                                 $optionText = trim(strip_tags($option->option_text ?? ''));
+                                $hasContent = filled($optionText) || filled($option->image_path);
+
+                                // Prioritas: input lama (saat validasi gagal) -> jawaban tersimpan
+                                $old = old('statement_answers.' . $option->id);
+                                $hasSaved = (bool) $selectedAnswer;
+
+                                $isTrue =
+                                    $old !== null
+                                        ? (string) $old === '1'
+                                        : $hasSaved && in_array($option->id, $selectedOptionIds ?? []);
+
+                                $isFalse =
+                                    $old !== null
+                                        ? (string) $old === '0'
+                                        : $hasSaved && !in_array($option->id, $selectedOptionIds ?? []);
                             @endphp
 
-                            <div class="flex-1 leading-7 text-slate-700">
-                                <div class="flex flex-wrap items-center gap-1.5">
-                                    @if (filled($optionText))
-                                        <span class="inline">
-                                            {!! e($optionText) !!}
-                                        </span>
-                                    @endif
+                            @continue(!$hasContent)
+
+                            <div class="rounded-2xl border border-slate-200 bg-white p-4">
+                                <div class="flex gap-3">
+                                    <span
+                                        class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-slate-100 text-xs font-extrabold text-blue-950">
+                                        {{ $option->option_label }}
+                                    </span>
+
+                                    <div class="flex-1 leading-7 text-slate-700">
+                                        @if (filled($optionText))
+                                            <span>{!! e($optionText) !!}</span>
+                                        @endif
+
+                                        @if ($option->image_path)
+                                            <div
+                                                class="mt-3 overflow-hidden rounded-2xl bg-white ring-1 ring-slate-200">
+                                                <img src="{{ asset('storage/' . $option->image_path) }}"
+                                                    alt="Gambar pernyataan {{ $option->option_label }}"
+                                                    class="w-full max-h-64 object-contain">
+                                            </div>
+                                        @endif
+                                    </div>
                                 </div>
 
-                                @if ($option->image_path)
-                                    <div class="mt-3 overflow-hidden rounded-2xl bg-white ring-1 ring-slate-200">
-                                        <img src="{{ asset('storage/' . $option->image_path) }}"
-                                            alt="Gambar pilihan {{ $option->option_label }}"
-                                            class="w-full max-h-64 object-contain">
-                                    </div>
-                                @endif
-                            </div>
-                        </label>
-                    @endforeach
+                                <div class="mt-3 grid grid-cols-2 gap-2">
+                                    <label
+                                        class="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-sm font-bold text-slate-700 transition hover:bg-green-50 has-checked:border-green-500 has-checked:bg-green-50 has-checked:text-green-700">
+                                        <input type="radio" name="statement_answers[{{ $option->id }}]"
+                                            value="1" @checked($isTrue)
+                                            class="h-4 w-4 border-slate-300 text-green-600 focus:ring-green-600">
+                                        Benar
+                                    </label>
 
-                    @error('question_option_id')
-                        <p class="text-sm font-semibold text-red-600">
-                            {{ $message }}
-                        </p>
-                    @enderror
+                                    <label
+                                        class="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-sm font-bold text-slate-700 transition hover:bg-red-50 has-checked:border-red-500 has-checked:bg-red-50 has-checked:text-red-700">
+                                        <input type="radio" name="statement_answers[{{ $option->id }}]"
+                                            value="0" @checked($isFalse)
+                                            class="h-4 w-4 border-slate-300 text-red-600 focus:ring-red-600">
+                                        Salah
+                                    </label>
+                                </div>
+                            </div>
+                        @endforeach
+
+                        @error('statement_answers')
+                            <p class="text-sm font-semibold text-red-600">
+                                {{ $message }}
+                            </p>
+                        @enderror
+                    @else
+                        {{-- ================================================ --}}
+                        {{-- JENIS SOAL LAIN: PG / PG KOMPLEKS / BENAR-SALAH   --}}
+                        {{-- ================================================ --}}
+                        @foreach ($question->options as $option)
+                            <label
+                                class="flex cursor-pointer gap-3 rounded-2xl border border-slate-200 bg-white p-4 transition hover:border-blue-300 hover:bg-blue-50">
+                                <input
+                                    type="{{ $question->question_type === 'multiple_select' ? 'checkbox' : 'radio' }}"
+                                    name="question_option_ids[]" value="{{ $option->id }}"
+                                    @checked(in_array($option->id, $selectedOptionIds ?? []))
+                                    class="mt-1 h-4 w-4 shrink-0 border-slate-300 text-blue-900 focus:ring-blue-900">
+
+                                <span
+                                    class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-slate-100 text-xs font-extrabold text-blue-950">
+                                    {{ $option->option_label }}
+                                </span>
+
+                                @php
+                                    $optionText = trim(strip_tags($option->option_text ?? ''));
+                                @endphp
+
+                                <div class="flex-1 leading-7 text-slate-700">
+                                    <div class="flex flex-wrap items-center gap-1.5">
+                                        @if (filled($optionText))
+                                            <span class="inline">
+                                                {!! e($optionText) !!}
+                                            </span>
+                                        @endif
+                                    </div>
+
+                                    @if ($option->image_path)
+                                        <div class="mt-3 overflow-hidden rounded-2xl bg-white ring-1 ring-slate-200">
+                                            <img src="{{ asset('storage/' . $option->image_path) }}"
+                                                alt="Gambar pilihan {{ $option->option_label }}"
+                                                class="w-full max-h-64 object-contain">
+                                        </div>
+                                    @endif
+                                </div>
+                            </label>
+                        @endforeach
+
+                        @error('question_option_ids')
+                            <p class="text-sm font-semibold text-red-600">
+                                {{ $message }}
+                            </p>
+                        @enderror
+                    @endif
                 </div>
             </section>
 
