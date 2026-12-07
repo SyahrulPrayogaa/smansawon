@@ -24,17 +24,27 @@ class ExamOverview extends StatsOverviewWidget
             Stat::make('Jumlah Siswa', Student::query()->count())
                 ->description('Total siswa terdaftar')
                 ->descriptionIcon('heroicon-m-users')
-                ->color('success'),
+                ->color('secondary'),
 
             Stat::make('Ujian Aktif', Exam::query()->where('is_active', true)->count())
                 ->description('Ujian yang sedang aktif')
                 ->descriptionIcon('heroicon-m-document-text')
-                ->color('warning'),
-
-            Stat::make('Peserta Submit', ExamAttempt::query()->where('status', 'submitted')->count())
-                ->description('Peserta sudah mengumpulkan')
-                ->descriptionIcon('heroicon-m-check-circle')
                 ->color('info'),
+
+            // Stat::make('Peserta Submit', ExamAttempt::query()->where('status', 'submitted')->count())
+            //     ->description('Peserta sudah mengumpulkan')
+            //     ->descriptionIcon('heroicon-m-check-circle')
+            //     ->color('info'),
+
+            Stat::make('Sedang Ujian', ExamAttempt::query()->where('status', 'in_progress')->count())
+                ->description('Siswa yang sedang mengerjakan')
+                ->descriptionIcon('heroicon-m-pencil-square')
+                ->color('danger'),
+
+            Stat::make('Selesai Ujian', ExamAttempt::query()->whereIn('status', ['submitted', 'expired'])->count())
+                ->description('Sudah dikumpulkan atau waktu habis')
+                ->descriptionIcon('heroicon-m-check-circle')
+                ->color('success'),
         ];
     }
 }
