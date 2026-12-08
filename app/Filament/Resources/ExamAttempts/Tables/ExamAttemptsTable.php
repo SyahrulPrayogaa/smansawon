@@ -9,10 +9,46 @@ use Filament\Actions\ViewAction;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Filament\Actions\Action;
-use Filament\Tables\Columns\IconColumn;
+use Filament\Tables\Filters\SelectFilter;
+use Illuminate\Database\Eloquent\Builder;
 
 class ExamAttemptsTable
 {
+    /**
+     * Label tampilan status (bahasa Indonesia).
+     * Key "locked" bukan nilai di database, melainkan turunan dari
+     * status = in_progress dan is_locked = true.
+     */
+    private const STATUS_LABELS = [
+        'in_progress' => 'Sedang Mengerjakan',
+        'submitted'   => 'Selesai',
+        'expired'     => 'Waktu Habis',
+        'locked'      => 'Terkunci',
+    ];
+
+    /**
+     * Warna badge status.
+     * Pilihan warna Filament: primary, success, warning, danger, info, gray.
+     */
+    private const STATUS_COLORS = [
+        'in_progress' => 'warning', // kuning
+        'submitted'   => 'success', // hijau
+        'expired'     => 'gray',    // abu-abu
+        'locked'      => 'danger',  // merah
+    ];
+
+    /**
+     * Tentukan status yang ditampilkan untuk satu attempt.
+     */
+    private static function statusKey(ExamAttempt $record): string
+    {
+        if ($record->status === 'in_progress' && $record->is_locked) {
+            return 'locked';
+        }
+
+        return (string) $record->status;
+    }
+
     public static function configure(Table $table): Table
     {
         return $table
@@ -45,20 +81,15 @@ class ExamAttemptsTable
                     ->dateTime('d M Y H:i'),
 
                 TextColumn::make('submitted_at')
-                    ->label('Submit')
+                    ->label('Selesai')
                     ->dateTime('d M Y H:i'),
 
                 TextColumn::make('status')
                     ->label('Status')
-                    ->badge(),
-
-                TextColumn::make('tab_leave_count')
-                    ->label('Pelanggaran')
-                    ->sortable(),
-
-                IconColumn::make('is_locked')
-                    ->label('Terkunci')
-                    ->boolean(),
+                    ->badge()
+                    ->state(fn(ExamAttempt $record): string => self::statusKey($record))
+                    ->formatStateUsing(fn(string $state): string => self::STATUS_LABELS[$state] ?? $state)
+                    ->color(fn(string $state): string => self::STATUS_COLORS[$state] ?? 'gray'),
 
                 TextColumn::make('score')
                     ->label('Nilai')
@@ -74,7 +105,21 @@ class ExamAttemptsTable
                     ->toggleable(isToggledHiddenByDefault: true),
             ])
             ->filters([
-                //
+                SelectFilter::make('status')
+                    ->label('Status')
+                    ->options(self::STATUS_LABELS)
+                    ->query(function (Builder $query, array $data): Builder {
+                        return match ($data['value'] ?? null) {
+                            'locked' => $query
+                                ->where('status', 'in_progress')
+                                ->where('is_locked', true),
+                            'in_progress' => $query
+                                ->where('status', 'in_progress')
+                                ->where('is_locked', false),
+                            'submitted', 'expired' => $query->where('status', $data['value']),
+                            default => $query,
+                        };
+                    }),
             ])
             ->recordActions([
                 ViewAction::make()->label('Lihat Jawaban'),
