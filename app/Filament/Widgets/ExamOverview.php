@@ -31,14 +31,29 @@ class ExamOverview extends StatsOverviewWidget
                 ->descriptionIcon('heroicon-m-document-text')
                 ->color('info'),
 
-            // Stat::make('Peserta Submit', ExamAttempt::query()->where('status', 'submitted')->count())
-            //     ->description('Peserta sudah mengumpulkan')
-            //     ->descriptionIcon('heroicon-m-check-circle')
-            //     ->color('info'),
-
-            Stat::make('Sedang Ujian', ExamAttempt::query()->where('status', 'in_progress')->count())
+            // Sedang mengerjakan = in_progress dan TIDAK terkunci
+            // (sama dengan definisi di tabel Progres Ujian dan status di Hasil Ujian).
+            Stat::make(
+                'Sedang Ujian',
+                ExamAttempt::query()
+                    ->where('status', 'in_progress')
+                    ->where('is_locked', false)
+                    ->count()
+            )
                 ->description('Siswa yang sedang mengerjakan')
                 ->descriptionIcon('heroicon-m-pencil-square')
+                ->color('warning'),
+
+            // Terkunci = in_progress dan is_locked
+            Stat::make(
+                'Siswa Terkunci',
+                ExamAttempt::query()
+                    ->where('status', 'in_progress')
+                    ->where('is_locked', true)
+                    ->count()
+            )
+                ->description('Perlu dibuka kuncinya oleh pengawas')
+                ->descriptionIcon('heroicon-m-lock-closed')
                 ->color('danger'),
 
             Stat::make('Selesai Ujian', ExamAttempt::query()->whereIn('status', ['submitted', 'expired'])->count())
