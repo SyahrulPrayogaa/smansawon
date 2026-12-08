@@ -598,21 +598,7 @@ class ExamController extends Controller
 
     private function calculateFinalScore(ExamAttempt $attempt): float
     {
-        $totalQuestions = Question::query()
-            ->where('exam_id', $attempt->exam_id)
-            ->where('is_active', true)
-            ->count();
-
-        if ($totalQuestions === 0) {
-            return 0;
-        }
-
-        $correctAnswers = ExamAnswer::query()
-            ->where('exam_attempt_id', $attempt->id)
-            ->where('is_correct', true)
-            ->count();
-
-        return round(($correctAnswers / $totalQuestions) * 100, 2);
+        return app(\App\Services\ExamAttemptFinalizer::class)->calculateScore($attempt);
     }
 
     private function isTokenCurrentlyValid(ExamClassToken $token): bool
